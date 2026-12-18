@@ -4,7 +4,7 @@ Learn how line codes such as NRZ-L (Non-Return to Zero, Level), NRZI (Non-Return
 
 ## Modes
 
-- **Learn:** short lessons with live signals and tasks you can check, ending with every code step by step, side by side, and summed up on cards.
+- **Learn:** short lessons with live signals and tasks you can check, ending with every code step by step, side by side, and summed up on cards, plus a glossary of every term.
 - **Calculator:** see any bits under any code.
 - **Challenge:** fresh questions, badges, and a completion code.
 

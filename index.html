@@ -426,8 +426,16 @@ function el(tag, attrs, parent, text) {
   if (parent) parent.appendChild(e);
   return e;
 }
-var ROW_Y = [44, 82, 120, 158, 196], ROW_H = 34;
-function rowMid(r) { return ROW_Y[r] + ROW_H / 2; }
+/* Row geometry. Every row starts 34 units tall; a row whose visualizer labels do not fit on one line grows
+   a line for each extra line of labels (layoutChips), so no visualizer is ever hidden. */
+var ROW_Y = [44, 82, 120, 158, 196], RH = [34, 34, 34, 34, 34], LINE_H = 28;
+function rowMid(r) { return ROW_Y[r] + RH[r] / 2; }
+function rowBottom() { return ROW_Y[4] + RH[4]; }
+/* position of a y value in rows (0 = middle of Application, 4 = middle of Physical), for the packet's headers */
+function rowPosOf(y) {
+  for (var k = 0; k < 4; k++) { var a = rowMid(k), b = rowMid(k + 1); if (y <= b) return k + (y - a) / (b - a); }
+  return 4 + (y - rowMid(4)) / 38;
+}
 /* The map has three columns: the layer names on the left, the path (inside a group moved right by
    PATH_X), and the visualizers on the right, each label in the row of the layer it teaches. */
 var VB_W = 1310, PATH_X = 150;
@@ -454,13 +462,14 @@ function appLayers(app) { return app.layers[0] === 'all' ? LAYERS.map(function (
 function drawMap(apps) {
   var svg = $('#pathsvg');
   svg.innerHTML = '';
-  svg.setAttribute('viewBox', '0 0 ' + VB_W + ' 236');
+  var lay = layoutChips(apps);   /* sets RH and ROW_Y */
+  svg.setAttribute('viewBox', '0 0 ' + VB_W + ' ' + (rowBottom() + 6));
   var back = el('g', {}, svg);
   /* one band per layer, across the whole map, with its name on the left */
   LAYERS.forEach(function (L, r) {
-    el('rect', { 'class': 'band L-' + L.id, x: 0, y: ROW_Y[r] - 2, width: VB_W, height: ROW_H + 4, rx: 6, fill: L.color }, back);
-    el('rect', { 'class': 'lsw', x: 8, y: ROW_Y[r] + 9, width: 16, height: 16, rx: 4, fill: L.color }, back);
-    var t = el('text', { 'class': 'ln L-' + L.id, x: 32, y: ROW_Y[r] + 22 }, back);
+    el('rect', { 'class': 'band L-' + L.id, x: 0, y: ROW_Y[r] - 2, width: VB_W, height: RH[r] + 4, rx: 6, fill: L.color }, back);
+    el('rect', { 'class': 'lsw', x: 8, y: rowMid(r) - 8, width: 16, height: 16, rx: 4, fill: L.color }, back);
+    var t = el('text', { 'class': 'ln L-' + L.id, x: 32, y: rowMid(r) + 5 }, back);
     el('tspan', { 'class': 'lnum', fill: L.color }, t, String(L.n) + ' ');
     el('tspan', {}, t, L.name);
   });
@@ -470,7 +479,7 @@ function drawMap(apps) {
   /* each device is one unit: a frame around its stack, with an icon and its name on top.
      The frame of the device the packet is in lights up (see markDevice). */
   devEls = DEVICES.map(function (d, i) {
-    var fr = el('rect', { 'class': 'devframe', x: d.x - 7, y: 10, width: d.w + 14, height: 224, rx: 10 }, g);
+    var fr = el('rect', { 'class': 'devframe', x: d.x - 7, y: 10, width: d.w + 14, height: rowBottom() + 4 - 10, rx: 10 }, g);
     var tw = d.name.length * 8.4, ix = d.x + d.w / 2 - tw / 2 - 26;
     var ic = el('g', { 'class': 'devicon', transform: 'translate(' + ix + ' 15)' }, g);
     deviceIcon(ic, d.kind);
@@ -485,18 +494,31 @@ function drawMap(apps) {
   DEVICES.forEach(function (d) {
     d.rows.forEach(function (r) {
       var L = LAYERS[r];
-      el('rect', { 'class': 'bx L-' + L.id, x: d.x, y: ROW_Y[r], width: d.w, height: ROW_H, rx: 5, fill: L.color, stroke: L.color }, g);
-      el('text', { 'class': 'bt L-' + L.id + (L.darkText ? ' dark' : ''), x: d.x + 8, y: ROW_Y[r] + 22, 'text-anchor': 'start' }, g, L.name);   /* name on the left; the packet uses the right side */
+      el('rect', { 'class': 'bx L-' + L.id, x: d.x, y: ROW_Y[r], width: d.w, height: RH[r], rx: 5, fill: L.color, stroke: L.color }, g);
+      el('text', { 'class': 'bt L-' + L.id + (L.darkText ? ' dark' : ''), x: d.x + 8, y: rowMid(r) + 5, 'text-anchor': 'start' }, g, L.name);   /* name on the left; the packet uses the right side */
     });
   });
   var gPacket = el('g', { 'aria-hidden': 'true' }, g);
   var gChips = el('g', {}, svg);
-  placeChips(gChips, apps);
+  placeChips(gChips, lay);
   svg.classList.toggle('invite', apps.length > 0 && !store.get('explored', false));
   startPacket(gPacket);
 }
 
 function estWidth(s) { return s.length * 7.6 + 26; }
+/* real text width, in map units (the map's text sizes are in the same units) */
+var measureCtx = null;
+function textW(s, size) {
+  try {
+    if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+    measureCtx.font = '700 ' + size + 'px ' + getComputedStyle(document.body).getPropertyValue('--font');
+    var w = measureCtx.measureText(s).width;
+    if (w > 0) return w;
+  } catch (e) { /* no canvas */ }
+  return s.length * size * 0.6;
+}
+var CHIP_FS = 13.5, CHIP_PAD = 26;
+function chipW(label) { return Math.ceil(textW(label + ' ›', CHIP_FS)) + CHIP_PAD; }
 var devEls = [], devHere = -1;
 /* small line icons, 20 x 18, in the usual network-diagram style */
 function deviceIcon(g, kind) {
@@ -524,36 +546,52 @@ function appColor(app) { var h = homeLayer(app); return h && h !== 'all' ? LAYER
 function layerDots(app) {
   return appLayers(app).map(function (id) { return '<span class="kdot" style="background:' + LAYERS[LAYER_INDEX[id]].color + '"></span>'; }).join('');
 }
-/* each visualizer gets one label in the right-hand column, in its layer's row;
-   one that spans layers gets a label as tall as those rows; "all layers" ones get a tall label beside every row */
-function placeChips(g, apps) {
+/* Each visualizer gets one label in the right-hand column, in its layer's row. A label that spans layers is as
+   tall as those rows; "all layers" ones are upright bars beside every row. When a row's labels do not fit on one
+   line they wrap onto a second (third…) line and the row grows taller: every visualizer stays visible. */
+function layoutChips(apps) {
   var sorted = apps.filter(function (a) { return a.layers.length; }).sort(function (a, b) {
     var ta = a.layers[0] === 'all' ? 99 : Math.min.apply(null, a.layers.map(function (l) { return LAYER_INDEX[l]; }));
     var tb = b.layers[0] === 'all' ? 99 : Math.min.apply(null, b.layers.map(function (l) { return LAYER_INDEX[l]; }));
     return ta - tb || a.title.localeCompare(b.title);
   });
-  var allApps_ = sorted.filter(function (a) { return a.layers[0] === 'all'; });
-  /* each all-layers visualizer gets its own bar; the bars grow leftward and the row labels get what is left */
-  var barsLeft = BAR.right - allApps_.length * BAR.w - Math.max(0, allApps_.length - 1) * BAR.gap;
-  var rowRight = allApps_.length ? Math.min(APP_COL.x2, barsLeft - 14) : BAR.right;
-  var cursor = LAYERS.map(function () { return APP_COL.x1; }), over = LAYERS.map(function () { return []; });
+  var bars = sorted.filter(function (a) { return a.layers[0] === 'all'; });
+  var barsLeft = BAR.right - bars.length * BAR.w - Math.max(0, bars.length - 1) * BAR.gap;
+  var rowRight = bars.length ? Math.min(APP_COL.x2, barsLeft - 14) : BAR.right;
+  var base = LAYERS.map(function () { return APP_COL.x1; }), spans = [], lines = LAYERS.map(function () { return []; });
+  /* labels that span several layers first, at the left of their rows */
   sorted.forEach(function (a) {
-    if (a.layers[0] === 'all') return;
+    if (a.layers[0] === 'all' || a.layers.length < 2) return;
     var idx = a.layers.map(function (l) { return LAYER_INDEX[l]; }), top = Math.min.apply(null, idx), bot = Math.max.apply(null, idx);
-    var label = shortName(a.title), w = estWidth(label) + 12, x = APP_COL.x1;
-    for (var r = top; r <= bot; r++) x = Math.max(x, cursor[r]);
-    if (x + w > rowRight) { over[top].push(a); return; }
-    var y1 = ROW_Y[top] + (top === bot ? 4 : 3), y2 = ROW_Y[bot] + ROW_H - (top === bot ? 4 : 3);
-    chip(g, a, label, x, y1, w, y2 - y1);
-    for (r = top; r <= bot; r++) cursor[r] = x + w + 8;
+    var x = APP_COL.x1; for (var r = top; r <= bot; r++) x = Math.max(x, base[r]);
+    var w = Math.min(chipW(shortName(a.title)), rowRight - x);
+    spans.push({ app: a, top: top, bot: bot, x: x, w: w });
+    for (r = top; r <= bot; r++) base[r] = x + w + 8;
   });
-  over.forEach(function (list, r) {   /* rows that ran out of room: "+n more" lists the rest */
-    if (!list.length) return;
-    var label = '+' + list.length + ' more', w = estWidth(label), x = Math.min(cursor[r], rowRight - w);
-    chip(g, null, label, x, ROW_Y[r] + 4, w, ROW_H - 8, function () { showList(LAYERS[r].id, list.map(function (a) { return { app: a }; })); }, LAYERS[r].id);
+  /* one-layer labels flow along their row, wrapping onto a new line when the row is full */
+  sorted.forEach(function (a) {
+    if (a.layers[0] === 'all' || a.layers.length > 1) return;
+    var r = LAYER_INDEX[a.layers[0]], room = rowRight - base[r], w = Math.min(chipW(shortName(a.title)), room);
+    var L = lines[r], cur = L[L.length - 1];
+    if (!cur || (cur.x + w > rowRight && cur.items.length)) { cur = { x: base[r], items: [] }; L.push(cur); }
+    cur.items.push({ app: a, x: cur.x, w: w });
+    cur.x += w + 8;
   });
-  allApps_.forEach(function (a, i) {
-    chip(g, a, shortName(a.title), barsLeft + i * (BAR.w + BAR.gap), ROW_Y[0] + 3, BAR.w, ROW_Y[4] + ROW_H - 3 - (ROW_Y[0] + 3), null, null, true);
+  RH = lines.map(function (L) { return Math.max(1, L.length) * LINE_H + 6; });
+  var y = 44; ROW_Y = RH.map(function (h) { var t = y; y += h + 4; return t; });
+  return { spans: spans, lines: lines, bars: bars, barsLeft: barsLeft };
+}
+function placeChips(g, lay) {
+  lay.spans.forEach(function (s) {
+    chip(g, s.app, shortName(s.app.title), s.x, ROW_Y[s.top] + 3, s.w, ROW_Y[s.bot] + RH[s.bot] - 3 - (ROW_Y[s.top] + 3));
+  });
+  lay.lines.forEach(function (L, r) {
+    L.forEach(function (line, k) {
+      line.items.forEach(function (it) { chip(g, it.app, shortName(it.app.title), it.x, ROW_Y[r] + 4 + k * LINE_H, it.w, LINE_H - 2); });
+    });
+  });
+  lay.bars.forEach(function (a, i) {
+    chip(g, a, shortName(a.title), lay.barsLeft + i * (BAR.w + BAR.gap), ROW_Y[0] + 3, BAR.w, rowBottom() - 3 - (ROW_Y[0] + 3), null, null, true);
   });
 }
 function chip(g, app, label, x, y, w, h, act, layer, vertical) {
@@ -579,13 +617,16 @@ function chip(g, app, label, x, y, w, h, act, layer, vertical) {
     var vt = el('text', { x: cx, y: cy + 5, 'text-anchor': 'middle', transform: 'rotate(-90 ' + cx + ' ' + cy + ')', 'class': 'vtext' }, c, label);
     el('tspan', { 'class': 'go' }, vt, ' ›');
   }
-  var words = label.split(' '), lines = [label];
-  if (!vertical && estWidth(label) + 12 > w && words.length > 1) {
-    lines = []; var cur = '';
-    words.forEach(function (wd) { var t = cur ? cur + ' ' + wd : wd; if (estWidth(t) > w && cur) { lines.push(cur); cur = wd; } else cur = t; });
-    lines.push(cur);
+  var words = label.split(' '), lines = [label], fs = CHIP_FS;
+  if (!vertical && chipW(label) > w) {
+    if (h >= 2 * LINE_H && words.length > 1) {   /* a tall label: wrap the name */
+      lines = []; var cur = '';
+      words.forEach(function (wd) { var t = cur ? cur + ' ' + wd : wd; if (textW(t + ' ›', CHIP_FS) + CHIP_PAD > w && cur) { lines.push(cur); cur = wd; } else cur = t; });
+      lines.push(cur);
+    } else fs = Math.max(10, CHIP_FS * (w - CHIP_PAD) / textW(label + ' ›', CHIP_FS));   /* a short label: smaller text, never cut off */
   }
   var t = vertical ? vt : el('text', { x: x + w / 2, y: y + h / 2 + 5 - (lines.length - 1) * 8, 'text-anchor': 'middle' }, c);
+  if (!vertical && fs < CHIP_FS) t.style.fontSize = fs.toFixed(1) + 'px';
   if (dark) t.setAttribute('class', 'dark');
   if (!vertical) lines.forEach(function (ln, i) { el('tspan', { x: x + w / 2, dy: i ? 16 : 0 }, t, (i ? ' ' : '') + ln); });
   if (!vertical && app) el('tspan', { 'class': 'go' }, t, ' ›');
@@ -732,7 +773,7 @@ function startPacket(g) {
     el('path', { 'class': 'wave', d: d, fill: 'none', stroke: '#FF9CC2', 'stroke-width': 2.2, 'stroke-linejoin': 'miter' }, gs);
   }
   function draw(x, y, dir, m) {
-    var rowPos = (y - rowMid(0)) / 38, f = {}, w = 12;
+    var rowPos = rowPosOf(y), f = {}, w = 12;
     for (var k = 3; k >= 1; k--) { f[k] = headerShare(k, rowPos); w += 7 * f[k]; }
     pkt.innerHTML = '';
     pkt.setAttribute('data-x', x.toFixed(2)); pkt.setAttribute('data-y', y.toFixed(2)); pkt.setAttribute('data-m', (m || 0).toFixed(2));
